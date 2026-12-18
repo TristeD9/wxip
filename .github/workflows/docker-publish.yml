@@ -97,14 +97,26 @@ jobs:
           tag="sha-${GITHUB_SHA:0:7}"
           image="$REPOSITORY:$tag"
           archive="wxip-$tag-linux-amd64.tar.gz"
-          docker pull --platform linux/amd64 "$REPOSITORY@$DIGEST"
-          docker tag "$REPOSITORY@$DIGEST" "$image"
-          original_id=$(docker image inspect --format '{{.Id}}' "$image")
+          # Buildx 的索引还包含构建证明，单平台导出后索引 ID 会变。直接取 amd64 清单。
+          platform_digest=$(docker buildx imagetools inspect --raw "$REPOSITORY@$DIGEST" |
+            jq -er --arg digest "$DIGEST" 'if .manifests then
+              .manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest
+            else $digest end')
+          docker pull --platform linux/amd64 "$REPOSITORY@$platform_digest"
+          docker tag "$REPOSITORY@$platform_digest" "$image"
+          # 校验实际运行平台、镜像配置和有序文件系统层，不依赖 Docker 存储后端的 ID 格式。
+          fingerprint='{{.Os}}/{{.Architecture}} {{json .Config}} {{json .RootFS.Layers}}'
+          original=$(docker image inspect --format "$fingerprint" "$image")
+          test "${original%% *}" = linux/amd64
           docker image save --platform linux/amd64 "$image" | gzip -6 > "$archive"
           gzip -t "$archive"
           docker image rm "$image"
           docker image load -i "$archive"
-          test "$(docker image inspect --format '{{.Id}}' "$image")" = "$original_id"
+          reloaded=$(docker image inspect --format "$fingerprint" "$image")
+          if [[ "$reloaded" != "$original" ]]; then
+            echo '::error::离线镜像回导后的平台、运行配置或文件系统层不一致'
+            exit 1
+          fi
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
 
