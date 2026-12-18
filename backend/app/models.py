@@ -127,7 +127,9 @@ class IpProviderProbe(BaseModel):
 class WeComLoginState(BaseModel):
     """企业微信管理后台的扫码登录状态。"""
 
-    status: Literal["idle", "waiting_scan", "logged_in", "failed"] = "idle"
+    status: Literal["idle", "waiting_scan", "waiting_verification", "logged_in", "failed"] = "idle"
+    attempt_id: str | None = None
+    expires_at: datetime | None = None
     qr_png_base64: str | None = None
     message: str = ""
     updated_at: datetime

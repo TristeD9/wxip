@@ -46,6 +46,8 @@ class FakePage:
         self.redirect_to = redirect_to
         self.shows_login_qr = shows_login_qr
         self.closed = False
+        self.frames = [self]
+        self.main_frame = self
 
     async def goto(self, url: str, **kwargs) -> None:
         if self.redirect_to is not None:
@@ -63,6 +65,9 @@ class FakePage:
     def locator(self, selector: str):
         return FakeLocator(1 if self.shows_login_qr else 0)
 
+    def get_by_text(self, pattern):
+        return FakeLocator(int(bool(pattern.search("应用管理"))))
+
 
 class FakeLocator:
     """只实现 count()，用于模拟二维码元素是否存在。"""
@@ -72,6 +77,9 @@ class FakeLocator:
 
     async def count(self) -> int:
         return self._count
+
+    def filter(self, *, visible: bool):
+        return self
 
 
 class FakeBrowserContext:

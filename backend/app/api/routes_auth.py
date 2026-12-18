@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel, ValidationError
 
 from app.api.deps import (
     get_login_throttle,
@@ -19,6 +19,7 @@ from app.passwords import check_password_strength, hash_password, verify_passwor
 from app.security import create_session_token
 from app.storage import AppStorage
 from app.wecom.admin_browser import WeComAdminError, WeComAdminSession
+from app.wecom.login_view import LoginAction
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -126,10 +127,12 @@ async def change_password(
 
 @router.post("/wecom/login", response_model=WeComLoginState)
 async def start_wecom_login(
+    response: Response,
     session: WeComAdminSession = Depends(get_wecom_session),
     _session: str = Depends(require_session),
 ) -> WeComLoginState:
     """打开企业微信管理后台登录页并返回扫码二维码。"""
+    response.headers["Cache-Control"] = "no-store"
     try:
         return await session.start_login()
     except WeComAdminError as error:
@@ -138,11 +141,34 @@ async def start_wecom_login(
 
 @router.get("/wecom/login", response_model=WeComLoginState)
 async def read_wecom_login(
+    response: Response,
     session: WeComAdminSession = Depends(get_wecom_session),
     _session: str = Depends(require_session),
 ) -> WeComLoginState:
     """返回当前企业微信扫码登录状态。"""
+    response.headers["Cache-Control"] = "no-store"
     return session.login_state()
+
+
+@router.post("/wecom/login/action")
+async def wecom_login_action(
+    request: Request,
+    session: WeComAdminSession = Depends(get_wecom_session),
+    _session: str = Depends(require_session),
+) -> Response:
+    """只向已认证面板转发本轮登录页面与操作，不在校验错误中回显输入。"""
+    if request.headers.get("content-type", "").split(";")[0] != "application/json":
+        raise HTTPException(status_code=415, detail="只接受 JSON 操作")
+    try:
+        event = LoginAction.model_validate_json(await request.body())
+    except ValidationError:
+        raise HTTPException(status_code=400, detail="无效的登录操作") from None
+    try:
+        image = await session.login_action(event)
+    except WeComAdminError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    return Response(content=image, status_code=200 if image else 204,
+                    media_type="image/jpeg" if image else None, headers={"Cache-Control": "no-store"})
 
 
 def _validate_new_credentials(username: str, password: str, password_confirm: str) -> str | None:

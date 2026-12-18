@@ -13,7 +13,9 @@ export async function renderDashboardPage(ctx) {
   const syncedApps = apps.filter((app) => app.last_synced_ip === latestIp && !app.last_error);
   const nodes = [];
 
-  if (state.wecom_login.status !== "logged_in") {
+  if (state.wecom_login.attempt_id) {
+    nodes.push(notice("同步已暂停，请到「企业微信」页面完成扫码或安全验证。", "warn"));
+  } else if (state.wecom_login.status !== "logged_in") {
     nodes.push(notice("企业微信管理后台尚未登录，请到「企业微信」页面扫码登录。", "warn"));
   }
   if (!state.ikuai.configured) {
@@ -40,7 +42,7 @@ export async function renderDashboardPage(ctx) {
       kpi("自建应用", String(apps.length), `已覆盖 ${syncedApps.length} 个`),
       kpi(
         "自动同步",
-        state.sync_settings.auto_enabled ? "已开启" : "已关闭",
+        !state.sync_settings.auto_enabled ? "已关闭" : state.wecom_login.attempt_id ? "登录中，已暂停" : "已开启",
         `间隔 ${state.sync_settings.interval_seconds} 秒 · 调度器${state.scheduler_running ? "运行中" : "未运行"}`,
       ),
       kpi(
@@ -72,7 +74,7 @@ function kpi(label, value, hint) {
 function syncPanel(state, ctx) {
   const runButton = h(
     "button",
-    { class: "btn btn-primary", type: "button", onClick: runSync },
+    { class: "btn btn-primary", type: "button", onClick: runSync, disabled: !!state.wecom_login.attempt_id },
     icon("play"),
     "立即同步",
   );

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 
 from app.models import SyncSettings
 from app.services.sync_service import SyncService
@@ -19,11 +20,13 @@ class SyncScheduler:
     """用单个 asyncio 任务串行执行核对与写入，避免并发改动企业微信配置。"""
 
     def __init__(
-        self, *, sync_service: SyncService, storage: AppStorage, default_settings: SyncSettings
+        self, *, sync_service: SyncService, storage: AppStorage, default_settings: SyncSettings,
+        login_pending: Callable[[], bool] = lambda: False,
     ) -> None:
         self._sync_service = sync_service
         self._storage = storage
         self._default_settings = default_settings
+        self._login_pending = login_pending
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
@@ -60,7 +63,7 @@ class SyncScheduler:
     async def run_once(self) -> None:
         """自动同步开启且前置条件齐备时执行一轮全量覆盖，否则静默跳过。"""
         settings = self._storage.get_sync_settings(self._default_settings)
-        if settings.auto_enabled and self._can_sync():
+        if settings.auto_enabled and not self._login_pending() and self._can_sync():
             await self._sync_service.sync()
             return
         logger.debug("自动同步未开启或前置条件未就绪，跳过本轮")

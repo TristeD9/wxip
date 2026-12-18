@@ -49,7 +49,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         interval_seconds=app_settings.sync_interval_seconds,
     )
     scheduler = SyncScheduler(
-        sync_service=sync_service, storage=storage, default_settings=default_sync_settings
+        sync_service=sync_service, storage=storage, default_settings=default_sync_settings,
+        login_pending=wecom_session.login_pending,
     )
     login_throttle = LoginThrottle()
 

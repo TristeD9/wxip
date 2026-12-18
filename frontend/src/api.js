@@ -22,7 +22,7 @@ export function clearToken() {
   window.localStorage.removeItem(TOKEN_KEY);
 }
 
-export async function api(path, { method = "GET", body, auth = true } = {}) {
+export async function api(path, { method = "GET", body, auth = true, blob = false } = {}) {
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const token = getToken();
@@ -33,6 +33,7 @@ export async function api(path, { method = "GET", body, auth = true } = {}) {
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (response.ok && blob) return response.blob();
   const raw = await response.text();
   let payload = null;
   if (raw) {

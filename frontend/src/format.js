@@ -29,6 +29,7 @@ export function loginStatusText(state) {
   const map = {
     idle: "未登录",
     waiting_scan: "等待扫码",
+    waiting_verification: "等待安全验证",
     logged_in: "已登录",
     failed: "登录失败",
   };
@@ -36,6 +37,6 @@ export function loginStatusText(state) {
 }
 
 export function loginStatusTone(state) {
-  const map = { logged_in: "ok", waiting_scan: "warn", failed: "error" };
+  const map = { logged_in: "ok", waiting_scan: "warn", waiting_verification: "warn", failed: "error" };
   return map[state?.status] || "muted";
 }

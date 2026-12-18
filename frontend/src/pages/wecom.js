@@ -1,9 +1,7 @@
 import { api } from "../api.js";
-import { badge, emptyRow, field, h, notice, panel } from "../dom.js";
-import { loginStatusText, loginStatusTone } from "../format.js";
+import { emptyRow, field, h, notice, panel } from "../dom.js";
+import { loginPanel } from "../wecom-login.js";
 import { icon } from "../icons.js";
-
-const LOGIN_POLL_INTERVAL_MS = 2000;
 
 export async function renderWeComPage(ctx) {
   const [state, appsPayload, templatePayload, appsUrlPayload] = await Promise.all([
@@ -28,60 +26,6 @@ export async function renderWeComPage(ctx) {
     }),
     appsUrlPanel(appsUrlPayload.url, ctx),
   ];
-}
-
-function loginPanel(loginState, ctx) {
-  const statusBadge = badge(loginStatusText(loginState), loginStatusTone(loginState));
-  const hint = h("div", { class: "kpi-hint", text: loginState.message || "登录态只保存在本服务内。" });
-  const qrBox = h("div", { class: "qr-box", style: "min-height: 160px" }, h("p", { class: "empty", text: "需要重新登录时点击右侧按钮" }));
-  const startButton = h(
-    "button",
-    { class: "btn btn-primary", type: "button", onClick: startLogin },
-    icon("qrcode"),
-    "重新扫码登录",
-  );
-
-  async function startLogin() {
-    startButton.disabled = true;
-    qrBox.replaceChildren(h("div", { class: "spinner" }));
-    try {
-      const state = await api("/api/auth/wecom/login", { method: "POST" });
-      renderQr(state);
-      const timer = window.setInterval(async () => {
-        const latest = await api("/api/auth/wecom/login");
-        renderQr(latest);
-        if (latest.status === "logged_in") {
-          window.clearInterval(timer);
-          ctx.toast("企业微信管理后台登录成功");
-          ctx.refresh();
-        } else if (latest.status === "failed") {
-          window.clearInterval(timer);
-        }
-      }, LOGIN_POLL_INTERVAL_MS);
-      ctx.onCleanup(() => window.clearInterval(timer));
-    } catch (error) {
-      qrBox.replaceChildren(h("p", { class: "empty", text: error.message }));
-      ctx.toast(error.message, "error");
-    } finally {
-      startButton.disabled = false;
-    }
-  }
-
-  function renderQr(state) {
-    hint.textContent = state.message || "";
-    if (state.qr_png_base64) {
-      qrBox.replaceChildren(
-        h("img", { alt: "企业微信登录二维码", src: `data:image/png;base64,${state.qr_png_base64}` }),
-      );
-    }
-  }
-
-  return panel({
-    title: "企业微信登录",
-    subtitle: "通过管理后台扫码建立会话，写入可信 IP 时复用这个登录态；它与面板账号无关。",
-    actions: [statusBadge, startButton],
-    body: h("div", { class: "stack" }, qrBox, hint),
-  });
 }
 
 function appsPanel(apps, ctx) {

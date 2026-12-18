@@ -6,8 +6,9 @@ import asyncio
 import base64
 import json
 import logging
+import secrets
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, Response
@@ -17,15 +18,17 @@ from playwright.async_api import async_playwright
 
 from app.models import RequestTemplate, WeComApp, WeComLoginState
 from app.wecom.curl_template import filter_replay_headers
+from app.wecom.login_view import (
+    QR_FRAME_SELECTOR, LoginAction, admin_ready, admin_url, interact, needs_verification,
+    official_login_url,
+)
 from app.wecom.parsing import describe_wecom_error, extract_self_built_apps
 
 logger = logging.getLogger(__name__)
 
 LOGIN_URL = "https://work.weixin.qq.com/wework_admin/loginpage_wx?from=myhome"
-FRAME_URL_FRAGMENT = "wework_admin/frame"
+LOGIN_WAIT_SECONDS = 180
 NETWORK_IDLE_TIMEOUT_MS = 8_000
-
-QR_FRAME_SELECTOR = "iframe[src*='login_qrcode']"
 
 _QR_FRAME_ELEMENT_SELECTORS = ("img", "canvas")
 _QR_PAGE_ELEMENT_SELECTORS = (
@@ -75,24 +78,56 @@ class WeComAdminSession:
         """返回当前登录状态快照。"""
         return self._login_state
 
+    def login_pending(self) -> bool:
+        """登录过程中不可另开后台页或重放写请求。"""
+        return self._login_state.attempt_id is not None
+
     async def start_login(self) -> WeComLoginState:
         """打开管理后台登录页并抓取二维码，随后在后台等待扫码结果。"""
         async with self._operation_lock:
-            await self._ensure_browser()
             await self._discard_previous_login_page()
-            page = await self._require_context().new_page()
-            self._login_page = page
-            await page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=self._timeout_ms)
-
-            if self._is_admin_frame(page.url):
-                await self._mark_logged_in()
-                await page.close()
-                return self._login_state
-
-            qr_png_base64 = await self._capture_qr(page)
-            self._set_state("waiting_scan", qr_png_base64=qr_png_base64, message="请使用企业微信扫码")
-            self._login_task = asyncio.create_task(self._wait_for_login(page))
+            self._set_state("waiting_scan", attempt_id=secrets.token_hex(16), message="正在打开登录页")
+            try:
+                # 重新扫码使用独立的新上下文，旧后台标签页和失效 Cookie 不能参与本次判断。
+                await self._ensure_browser(fresh=True)
+                page = await self._require_context().new_page()
+                self._login_page = page
+                await page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=self._timeout_ms)
+                qr = None
+                if not admin_url(page.url) and not await needs_verification(page):
+                    qr = await self._capture_qr(page)
+                self._set_state(
+                    "waiting_scan" if qr else "waiting_verification",
+                    attempt_id=self._login_state.attempt_id, qr_png_base64=qr,
+                    expires_at=datetime.now(timezone.utc) + timedelta(seconds=LOGIN_WAIT_SECONDS),
+                    message="请使用企业微信扫码" if qr else "请在官方登录页完成验证",
+                )
+                self._login_task = asyncio.create_task(self._wait_for_login())
+            except (PlaywrightError, WeComAdminError, OSError) as error:
+                await self._end_login("打开企业微信登录页失败，请重试")
+                raise WeComAdminError(self._login_state.message) from error
             return self._login_state
+
+    async def login_action(self, event: LoginAction) -> bytes | None:
+        """只允许操作未过期的本轮登录，结束后拒绝所有迟到的按键与截图请求。"""
+        async with self._operation_lock:
+            state = self._login_state
+            if (state.attempt_id != event.attempt_id or not state.expires_at
+                    or datetime.now(timezone.utc) >= state.expires_at):
+                raise WeComAdminError("本次登录已结束，请刷新登录状态")
+            if event.action == "cancel":
+                await self._discard_previous_login_page()
+                self._set_state("idle", message="已取消登录")
+                return None
+            page = self._current_login_page()
+            if not page:
+                raise WeComAdminError("登录窗口已关闭")
+            try:
+                return await interact(page, event)
+            except ValueError as error:
+                raise WeComAdminError(str(error)) from None
+            except PlaywrightError:
+                raise WeComAdminError("验证页面正在切换，请稍后重试") from None
 
     async def ensure_logged_in(self) -> None:
         """确认管理后台登录态仍有效，失效时抛出可读异常。"""
@@ -225,6 +260,8 @@ class WeComAdminSession:
         ``verify_session`` 为真时，即使进程内状态已是「已登录」也重新访问一次后台，
         否则企业微信侧会话过期后，内存里的陈旧状态会一直骗过后面的请求。
         """
+        if self.login_pending():
+            raise WeComAdminError("请先完成企业微信扫码和安全验证，同步已暂停")
         if self._login_state.status == "logged_in" and not verify_session:
             return
         await self._ensure_browser()
@@ -239,22 +276,13 @@ class WeComAdminSession:
             )
             # 登录态失效时后台会跳回登录页，等网络安静下来再判断，避免误判成已登录
             await _wait_for_network_idle(page)
-            if not self._is_admin_frame(page.url) or await self._page_shows_login(page):
+            if not await admin_ready(page):
                 self._set_state("failed", message="企业微信登录态已失效，请重新扫码")
                 raise WeComAdminError("企业微信登录态已失效，请重新扫码登录")
             await self._mark_logged_in()
         finally:
             if created_page:
                 await page.close()
-
-    @staticmethod
-    async def _page_shows_login(page: Page) -> bool:
-        """页面里出现登录二维码就说明会话已失效（此时 URL 可能仍停在 frame）。"""
-        try:
-            return await page.locator(QR_FRAME_SELECTOR).count() > 0
-        except PlaywrightError as error:
-            logger.debug("检测登录页失败：%s", error)
-            return False
 
     def _authenticated_page(self) -> Page | None:
         """返回当前已登录管理后台的标签页，优先使用扫码时那个页面。"""
@@ -280,11 +308,12 @@ class WeComAdminSession:
             await self._playwright.stop()
             self._playwright = None
 
-    async def _ensure_browser(self) -> None:
+    async def _ensure_browser(self, *, fresh: bool = False) -> None:
         if self._context is not None:
             return
         try:
-            self._playwright = await async_playwright().start()
+            if self._playwright is None:
+                self._playwright = await async_playwright().start()
             launch_options: dict[str, object] = {
                 "headless": self._headless,
                 "args": ["--no-sandbox", "--disable-dev-shm-usage"],
@@ -292,30 +321,57 @@ class WeComAdminSession:
             if self._channel:
                 # 本机没有 Playwright 自带 Chromium 时，直接复用系统 Chrome / Edge
                 launch_options["channel"] = self._channel
-            self._browser = await self._playwright.chromium.launch(**launch_options)
+            if self._browser is None:
+                self._browser = await self._playwright.chromium.launch(**launch_options)
         except (PlaywrightError, OSError) as error:
             raise WeComAdminError(
                 "Chromium 启动失败，非 Docker 部署请先执行 playwright install chromium。"
                 f"原始错误：{error}"
             ) from error
-        storage_state = str(self._state_path) if self._state_path.exists() else None
+        storage_state = str(self._state_path) if not fresh and self._state_path.exists() else None
         self._context = await self._browser.new_context(
             storage_state=storage_state, locale="zh-CN", viewport={"width": 1440, "height": 900}
         )
         self._context.set_default_timeout(self._timeout_ms)
 
-    async def _wait_for_login(self, page: Page) -> None:
-        context = self._require_context()
-        deadline = asyncio.get_running_loop().time() + self._timeout_ms / 1000
-        while asyncio.get_running_loop().time() < deadline:
-            for candidate in context.pages:
-                if self._is_admin_frame(candidate.url):
-                    self._login_page = candidate
-                    await self._mark_logged_in()
+    def _current_login_page(self) -> Page | None:
+        # 某些安全验证会另开窗口，关闭后回到原扫码页。
+        pages = self._require_context().pages
+        return next((p for p in reversed(pages) if not p.is_closed()), None)
+
+    async def _wait_for_login(self) -> None:
+        ready_page = None
+        while True:
+            async with self._operation_lock:
+                state = self._login_state
+                if not state.expires_at or datetime.now(timezone.utc) >= state.expires_at:
+                    await self._end_login("登录超时，请重新扫码")
+                    return
+                page = self._current_login_page()
+                if page is None:
+                    await self._end_login("登录窗口已关闭，请重新扫码")
+                    return
+                try:
+                    if await admin_ready(page):
+                        # 后台外壳有时先于安全验证弹窗加载，连续两轮确认。
+                        if ready_page is page:
+                            self._login_page = page
+                            await self._mark_logged_in()
+                            return
+                        ready_page = page
+                    else:
+                        ready_page = None
+                        if (state.status == "waiting_scan" and official_login_url(page.url)
+                                and await needs_verification(page)):
+                            self._set_state("waiting_verification", attempt_id=state.attempt_id,
+                                            expires_at=state.expires_at, message="请在官方登录页完成安全验证")
+                except PlaywrightError:
+                    # 导航期间旧 frame 可能已被销毁，下一轮重新识别，不能据此认定成功。
+                    ready_page = None
+                except OSError:
+                    await self._end_login("无法保存登录状态，请检查数据目录权限")
                     return
             await asyncio.sleep(1)
-        self._set_state("failed", message="扫码超时，请重新生成登录二维码")
-        await self._close_page(page)
 
     async def _mark_logged_in(self) -> None:
         context = self._context
@@ -323,26 +379,19 @@ class WeComAdminSession:
             await context.storage_state(path=str(self._state_path))
         self._set_state("logged_in", message="已登录企业微信管理后台")
 
-    async def _capture_qr(self, page: Page) -> str:
+    async def _capture_qr(self, page: Page) -> str | None:
         """二维码位于 login_qrcode 跨域 iframe 里，先取 iframe 内的图片再退回容器截图。"""
         qr_frame = page.frame_locator(QR_FRAME_SELECTOR)
-        for selector in _QR_FRAME_ELEMENT_SELECTORS:
-            captured = await _screenshot_first_visible(qr_frame.locator(selector))
-            if captured:
-                return captured
-        for selector in _QR_PAGE_ELEMENT_SELECTORS + _QR_PAGE_CONTAINER_SELECTORS:
-            captured = await _screenshot_first_visible(page.locator(selector))
-            if captured:
-                return captured
-        raise WeComAdminError(
-            "未能在登录页找到二维码，可能是企业微信改版或触发了安全验证，请打开浏览器可视化模式后重试"
-        )
+        captured = await _screenshot_first_visible(qr_frame.locator(", ".join(_QR_FRAME_ELEMENT_SELECTORS)))
+        if captured:
+            return captured
+        selectors = _QR_PAGE_ELEMENT_SELECTORS + _QR_PAGE_CONTAINER_SELECTORS
+        return await _screenshot_first_visible(page.locator(", ".join(selectors)))
 
     def _set_state(self, status: str, **updates: object) -> None:
         payload = {
             "status": status,
             "updated_at": datetime.now(timezone.utc),
-            "qr_png_base64": self._login_state.qr_png_base64,
             "message": "",
         }
         payload.update(updates)
@@ -357,23 +406,20 @@ class WeComAdminSession:
         """重复点击扫码时取消上一轮等待并关掉旧二维码，避免页面堆积。"""
         if self._login_task is not None and not self._login_task.done():
             self._login_task.cancel()
+            await asyncio.gather(self._login_task, return_exceptions=True)
         self._login_task = None
-        previous_page = self._login_page
-        self._login_page = None
-        if previous_page is not None:
-            await self._close_page(previous_page)
+        await self._end_login("登录已结束")
 
-    @staticmethod
-    async def _close_page(page: Page) -> None:
-        try:
-            if not page.is_closed():
-                await page.close()
-        except PlaywrightError as error:
-            logger.debug("关闭登录页失败：%s", error)
+    async def _end_login(self, message: str) -> None:
+        self._set_state("failed", message=message)
+        self._login_page = None
+        if self._context is not None:
+            context, self._context = self._context, None
+            await context.close()
 
     @staticmethod
     def _is_admin_frame(url: str) -> bool:
-        return FRAME_URL_FRAGMENT in url
+        return admin_url(url)
 
 
 class _ResponseRecorder:

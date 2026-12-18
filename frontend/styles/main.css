@@ -489,6 +489,39 @@ tbody tr:last-child td {
   background: #ffffff;
 }
 
+.login-view {
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+}
+
+.wecom-screen {
+  display: block;
+  width: 100%;
+  aspect-ratio: 8 / 5;
+  cursor: pointer;
+  outline-offset: -2px;
+}
+
+.wecom-screen:focus { outline: 2px solid var(--accent); }
+.wecom-screen:not([src]), .login-view:has(img:not([src])), .login-feedback:empty { display: none; }
+.login-keys {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 5px;
+  max-width: 700px;
+  margin: auto;
+  width: 100%;
+}
+.login-keys .btn { justify-content: center; padding: 0; min-height: 40px; }
+
+@media (max-width: 960px) {
+  .panel-header { flex-wrap: wrap; }
+  .login-keys { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .wecom-screen { min-width: 720px; }
+}
+
 .pre-block {
   background: #0f1c1b;
   color: #d7e3e1;

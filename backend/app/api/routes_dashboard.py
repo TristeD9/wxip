@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 
 from app.api.deps import (
     get_default_sync_settings,
@@ -21,6 +21,7 @@ router = APIRouter(prefix="/api", tags=["dashboard"])
 
 @router.get("/state")
 async def read_dashboard_state(
+    response: Response,
     storage: AppStorage = Depends(get_storage),
     wecom_session: WeComAdminSession = Depends(get_wecom_session),
     scheduler: SyncScheduler = Depends(get_scheduler),
@@ -28,6 +29,7 @@ async def read_dashboard_state(
     _session: str = Depends(require_session),
 ) -> dict[str, object]:
     """一次性返回仪表盘需要的全部状态。"""
+    response.headers["Cache-Control"] = "no-store"
     events = storage.list_sync_summaries(limit=1)
     return {
         "ikuai": _describe_ikuai(storage),

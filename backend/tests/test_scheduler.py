@@ -65,3 +65,18 @@ async def test_run_once_skips_without_prerequisites(storage):
     await build_scheduler(storage, sync_service).run_once()
 
     assert sync_service.sync_calls == 0
+
+
+async def test_login_pauses_and_resumes_sync(storage):
+    storage.save_ikuai_settings(IKuaiSettings(base_url="http://192.168.1.1"))
+    storage.save_request_template(RequestTemplate(method="POST", url="https://example.com/save"))
+    storage.replace_wecom_apps([WeComApp(agent_id="1230002", name="测试")])
+    service = FakeSyncService()
+    pending = True
+    scheduler = SyncScheduler(sync_service=service, storage=storage, default_settings=SyncSettings(),
+                              login_pending=lambda: pending)
+    await scheduler.run_once()
+    assert service.sync_calls == 0
+    pending = False
+    await scheduler.run_once()
+    assert service.sync_calls == 1

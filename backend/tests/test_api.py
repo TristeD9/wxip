@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -123,6 +124,29 @@ def test_login_start_returns_qr_placeholder(client):
     assert response.status_code == 200
     assert response.json()["status"] == "waiting_scan"
     assert response.json()["qr_png_base64"] == "ZmFrZS1xcg=="
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_login_view_is_private_and_not_cached(client):
+    path = "/api/auth/wecom/login/action"
+    payload = {"action": "view", "attempt_id": "test"}
+    session = client.app.state.wecom_session
+    session.login_action = AsyncMock(return_value=b"test-image")
+    response = client.post(path, json=payload)
+    assert response.content == b"test-image"
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["content-type"] == "image/jpeg"
+    del client.headers["Authorization"]
+    assert client.post(path, json=payload).status_code == 401
+    session.login_action.assert_awaited_once()
+
+
+def test_login_action_rejects_arbitrary_text_without_echo(client):
+    response = client.post("/api/auth/wecom/login/action", json={
+        "action": "key", "key": "private-input", "attempt_id": "test",
+    })
+    assert response.status_code == 400
+    assert "private-input" not in response.text
 
 
 def test_ikuai_settings_round_trip_masks_password(client):
