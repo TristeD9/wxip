@@ -9,7 +9,7 @@ set -euo pipefail
 REPOSITORY="${1:?用法: $0 <dockerhub用户名/仓库名> [tag]}"
 TAG="${2:-latest}"
 PLATFORM="${PLATFORM:-linux/amd64}"
-BASE_REGISTRY="${BASE_REGISTRY:-mcr.microsoft.com}"
+BASE_REGISTRY="${BASE_REGISTRY:-docker.io/library}"
 PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple}"
 IMAGE="${REPOSITORY}:${TAG}"
 

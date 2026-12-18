@@ -3,8 +3,8 @@
 定时从 iKuai 路由器读取当前公网 IP，并用企业微信管理后台的登录态，把这个 IP **覆盖**写入
 你所有的企业微信自建应用的「企业可信 IP」，只保留最新一条。
 
-镜像自带 Chromium，部署机不需要装 Python / Node / Playwright。文中镜像地址统一写成
-`YOUR_DOCKERHUB/wxip:latest`，请替换成你自己构建并推送的镜像（见 3.3 与 九）。
+使用 `tristed9/wxip:latest` 即可部署，不需要安装 Python、Node 或 Playwright。
+无法直连 Docker Hub 时，可从 GitHub Actions 下载离线镜像（见 3.5）。
 
 ---
 
@@ -51,9 +51,9 @@
 | --- | --- |
 | 机器 | Linux x86_64（VPS / 群晖等 NAS 均可）；Windows/macOS 装 Docker Desktop 也行 |
 | Docker | 20.10+ 且带 Compose v2（`docker compose version` 有输出） |
-| 磁盘 | 2 GB 可用足够（镜像解压后约 1.25 GB） |
+| 磁盘 | 建议至少预留 3 GB，供下载、解压和升级使用 |
 | 内存 | 至少 1.5 GB 可用（容器内要跑 Chromium） |
-| 网络 | ① 能访问 iKuai 管理地址 ② 能访问 `work.weixin.qq.com` ③ 能拉 Docker Hub |
+| 网络 | 能访问 iKuai 管理地址和 `work.weixin.qq.com`；在线安装还需访问 Docker Hub |
 | 账号 | 企业微信管理员（能扫码进后台、能改可信 IP）+ iKuai Web 账号密码 |
 
 网络自检：
@@ -75,7 +75,7 @@ name: wecom-trusted-ip
 
 services:
   trusted-ip:
-    image: tristed9/wxip:latest                 # 换成你自己的镜像地址
+    image: tristed9/wxip:latest
     container_name: wecom-trusted-ip
     restart: unless-stopped
     ports:
@@ -111,13 +111,11 @@ services:
 cd /opt/wecom-trusted-ip
 cp .env.example .env
 sed -i "s/^APP_SECRET_KEY=.*/APP_SECRET_KEY=$(openssl rand -hex 32)/" .env
-sed -i "s#^IMAGE=.*#IMAGE=你的DockerHub用户名/wxip:latest#" .env   # 镜像地址改成你自己的
+sed -i "s#^IMAGE=.*#IMAGE=tristed9/wxip:latest#" .env
 docker compose up -d
 ```
 
-> 镜像地址在本文里统一写成 `YOUR_DOCKERHUB/wxip:latest`。你需要先把自己的镜像推到 Docker Hub
-> （构建命令见第九节），再把 `IMAGE` 改成实际地址；`compose.yaml` 与 `compose.panel.yaml`
-> 里也各有一处镜像地址需要替换。
+> 模板中的 `YOUR_DOCKERHUB` 是占位符。通用版通过 `.env` 的 `IMAGE` 设置镜像，面板版直接修改 `image:`。
 
 ### 3.4 群晖 Container Manager / 宝塔面板
 
@@ -125,29 +123,31 @@ docker compose up -d
 
 1. File Station 建目录 `/volume1/docker/wecom-trusted-ip/data`
 2. **Container Manager → 项目 → 新增**：名称 `wecom-trusted-ip`，路径 `/volume1/docker/wecom-trusted-ip`，来源选「创建 compose.yaml」
-3. 粘贴 `compose.panel.yaml`，改两处：`APP_SECRET_KEY` 换成随机串、`volumes` 改成 `/volume1/docker/wecom-trusted-ip/data:/data`
+3. 粘贴 `compose.panel.yaml`，将 `image` 设为 `tristed9/wxip:latest`，`APP_SECRET_KEY` 换成随机串，`volumes` 改成 `/volume1/docker/wecom-trusted-ip/data:/data`
 4. 完成后访问 `http://<群晖IP>:8000`
 
 > 注意：`APP_DATA_DIR: "/data"` 是**容器内**路径，保持不变；要改的是 `volumes` 冒号**左边**的宿主机路径。
 
-### 3.5 拉不动 Docker Hub 时
+### 3.5 离线导入镜像（群晖 / Linux x86_64）
+
+1. 登录 GitHub，打开 [Build and push image](https://github.com/TristeD9/wxip/actions/workflows/docker-publish.yml)，选择包含离线包的成功运行。旧构建不会自动补包。
+2. 在运行摘要中下载 `wxip-sha-<短提交号>-linux-amd64.tar.gz`（保留 14 天），上传到目标机器。不要下载 `.dockerbuild`，那是构建记录。
+3. 进入 `compose.yaml` 所在目录。下例假设镜像包也在这里，`abcdef0` 需换成文件名里的实际短提交号。
 
 ```bash
-# A. 配镜像加速（推荐）
-cat > /etc/docker/daemon.json <<'EOF'
-{ "registry-mirrors": ["https://docker.m.daocloud.io"] }
-EOF
-systemctl daemon-reload && systemctl restart docker
-docker compose pull
-
-# B. 走镜像站再打回原标签
-docker pull docker.m.daocloud.io/YOUR_DOCKERHUB/wxip:latest
-docker tag  docker.m.daocloud.io/YOUR_DOCKERHUB/wxip:latest YOUR_DOCKERHUB/wxip:latest
-
-# C. 完全离线
-docker save YOUR_DOCKERHUB/wxip:latest | gzip > wxip-image.tar.gz   # 约 0.4 GB
-# 目标机器：gunzip -c wxip-image.tar.gz | docker load
+sha256sum wxip-sha-abcdef0-linux-amd64.tar.gz
 ```
+
+与运行摘要里的**文件 SHA-256** 一致后再导入。把 Compose 的 `image:` 或 `.env` 的 `IMAGE` 改成
+`tristed9/wxip:sha-abcdef0`，保留原数据目录和密钥。离线包不覆盖 `latest`。
+
+```bash
+sudo docker load -i wxip-sha-abcdef0-linux-amd64.tar.gz
+sudo docker compose up -d --pull never
+sudo docker compose ps
+```
+
+使用支持 `pull_policy` 的面板时，可在 `image:` 同级加 `pull_policy: never`。离线升级时重新导入新包并更换标签，不要执行 `docker compose pull`。离线只针对安装，运行时仍需联网访问企业微信。
 
 ### 3.6 容器环境变量
 
@@ -359,8 +359,7 @@ curl 'https://work.weixin.qq.com/wework_admin/apps/saveIpConfig?lang=zh_CN' \
 - **需要后台权限**：扫码的账号必须能修改自建应用的可信 IP；
 - **公网 IP 来源**：iKuai 解析失败会回退外部回显服务，只有后端与 iKuai 同出口时两者才一致；
 - **验证窗口限制**：支持点击、数字和常用编辑键，不支持拖动滑块或任意文字输入。若遇到不支持的验证方式或来源，请取消登录，不要把验证码或登录截图发给他人；
-- **镜像体积**：`python:3.12-slim` + 仅 Chromium，解压后约 1.25 GB（旧版用 Playwright 官方镜像，
-  解压 3.73 GB、下载约 1.0 GB，现在下载约为旧版的三分之一）；
+- **容器浏览器**：仅安装 Chromium Headless Shell，保持 `APP_BROWSER_HEADLESS=true`、`APP_BROWSER_CHANNEL` 为空。扫码和短信验证通过页面截图交互，不需要桌面浏览器；
 - **面板账号与企业微信登录互不影响**：改面板密码不影响扫码，反之亦然。
 
 ## 八、安全说明
@@ -381,22 +380,22 @@ curl 'https://work.weixin.qq.com/wework_admin/apps/saveIpConfig?lang=zh_CN' \
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
 
-# 后端单元测试（当前 149 条）
+# 后端单元测试
 .\scripts\run_tests.ps1
 
-# 前端单元测试（vitest + jsdom，当前 15 条；首次会自动 npm ci）
+# 前端单元测试（vitest + jsdom；首次会自动 npm ci）
 .\scripts\run_frontend_tests.ps1
 
 # 本机启动（8000 端口，同时托管前端）
 .\scripts\run_backend.ps1
 
-# 构建并推送镜像（国内可换基础镜像源与 PyPI 源）
-.\scripts\build_and_push_image.ps1 -Repository <用户名>/<仓库名> -Tag latest `
-    -BaseRegistry docker.m.daocloud.io -PipIndexUrl https://pypi.tuna.tsinghua.edu.cn/simple
+# 自行构建并推送镜像（先 docker login）
+.\scripts\build_and_push_image.ps1 -Repository <用户名>/<仓库名> -Tag latest
 ```
 
 推送代码到 `main`（或提 PR）时，GitHub Actions 会自动跑上面两套测试（`.github/workflows/tests.yml`）；
-镜像构建是单独的工作流，只在打 `v*` 标签或手动触发时执行。
+镜像构建是单独的工作流，只在打 `v*` 标签或手动触发时执行。它按本次推送的摘要拉取镜像，
+导出并重新导入固定版本，验证浏览器输入、截图、健康接口和前端文件后上传离线包。文件大小和校验值见运行摘要。
 
 ## 十、文档索引
 

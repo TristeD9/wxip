@@ -1,7 +1,4 @@
-# 轻量基础镜像 + 只装 Chromium：Playwright 官方镜像自带 Chromium/Firefox/WebKit，
-# 解压后接近 4 GB，而本项目只用到 Chromium。
-#
-# 网络访问不了 Docker Hub 时，可用 --build-arg BASE_REGISTRY=docker.m.daocloud.io 换成国内镜像源
+# BASE_REGISTRY 包含官方 Python 镜像的 library 命名空间。
 ARG BASE_REGISTRY=docker.io/library
 FROM ${BASE_REGISTRY}/python:3.12-slim
 
@@ -23,13 +20,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY backend/requirements.txt ./backend/requirements.txt
-# --with-deps 会一起装好 Chromium 需要的系统库；装完清掉 apt 缓存，别把包管理器垃圾留在镜像里
-RUN pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" -r backend/requirements.txt \
-    && python -m playwright install --with-deps chromium \
+# 各层可单独缓存和下载；apt 索引必须在安装系统库的同一层清理。
+RUN python -m pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" -r backend/requirements.txt
+RUN python -m playwright install-deps chromium \
     && rm -rf /var/lib/apt/lists/*
+# 容器以无头模式运行，扫码和短信验证均通过页面截图交互。
+RUN python -m playwright install --only-shell chromium
 
-COPY backend/ ./backend/
-COPY frontend/ ./frontend/
+COPY backend/app/ ./backend/app/
+COPY frontend/index.html ./frontend/
+COPY frontend/src/ ./frontend/src/
+COPY frontend/styles/ ./frontend/styles/
 
 VOLUME ["/data"]
 EXPOSE 8000

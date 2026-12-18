@@ -74,6 +74,7 @@ jobs:
             type=sha,format=short
 
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -84,21 +85,79 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # 基础镜像从 Playwright 官方镜像换成 python:slim 后，必须确认 Chromium 能真跑起来，
-      # 否则使用者会在第一次扫码时才发现缺系统库
-      - name: Smoke test pushed image
+      # 用本次构建的摘要，避免 latest 漂移；离线导入只增加固定版本标签。
+      - name: Export and reload offline image
+        id: offline
+        shell: bash
         env:
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+          REPOSITORY: ${{ steps.hub.outputs.username }}/wxip
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          IMAGE="$(printf '%s\n' "$IMAGE_TAGS" | head -n1)"
-          echo "smoke test image: $IMAGE"
-          docker pull "$IMAGE"
-          docker image inspect "$IMAGE" --format 'image size: {{.Size}} bytes'
-          docker run --rm "$IMAGE" python -c "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); b = p.chromium.launch(args=['--no-sandbox', '--disable-dev-shm-usage']); b.close(); p.stop(); print('chromium ok')"
-          docker run -d --name wxip-smoke -e APP_SECRET_KEY=smoke-test -e APP_DATA_DIR=/tmp/data -p 18123:8000 "$IMAGE"
+          set -euo pipefail
+          tag="sha-${GITHUB_SHA:0:7}"
+          image="$REPOSITORY:$tag"
+          archive="wxip-$tag-linux-amd64.tar.gz"
+          docker pull --platform linux/amd64 "$REPOSITORY@$DIGEST"
+          docker tag "$REPOSITORY@$DIGEST" "$image"
+          original_id=$(docker image inspect --format '{{.Id}}' "$image")
+          docker image save --platform linux/amd64 "$image" | gzip -6 > "$archive"
+          gzip -t "$archive"
+          docker image rm "$image"
+          docker image load -i "$archive"
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = "$original_id"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test reloaded image
+        shell: bash
+        env:
+          IMAGE: ${{ steps.offline.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker run --rm -i --network none "$IMAGE" python - <<'PY'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+
+          assert not list(Path('/ms-playwright').glob('chromium-*')), 'Unexpected full Chromium'
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True, args=['--no-sandbox', '--disable-dev-shm-usage'])
+              page = browser.new_page(locale='zh-CN')
+              page.set_content('<label>短信验证码<input inputmode="numeric"></label>')
+              field = page.locator('input')
+              field.click()
+              page.keyboard.press('3')
+              assert field.input_value() == '3'
+              assert page.screenshot(type='jpeg').startswith(b'\xff\xd8')
+              browser.close()
+          PY
+          docker run -d --name wxip-smoke -e APP_SECRET_KEY=smoke-test -e APP_DATA_DIR=/tmp/data -p 127.0.0.1:18123:8000 "$IMAGE"
+          trap 'docker rm -f -v wxip-smoke' EXIT
           for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18123/api/health; then echo; break; fi
+            if curl -fsS http://127.0.0.1:18123/api/health; then break; fi
             sleep 2
           done
-          curl -fsS http://127.0.0.1:18123/api/health
-          docker rm -f wxip-smoke
+          for path in api/health index.html src/app.js styles/main.css; do
+            curl -fsS -o /dev/null "http://127.0.0.1:18123/$path"
+          done
+
+      - name: Upload offline image
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.offline.outputs.archive }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Show offline download and checksum
+        env:
+          ARCHIVE: ${{ steps.offline.outputs.archive }}
+          DOWNLOAD: ${{ steps.upload.outputs.artifact-url }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            echo "### [下载离线镜像 $ARCHIVE]($DOWNLOAD)（保留 14 天）"
+            echo "- 文件大小：$(stat -c '%s' "$ARCHIVE") 字节"
+            echo "- 文件 SHA-256：$(sha256sum "$ARCHIVE" | cut -d ' ' -f 1)"
+            echo "- Docker Hub 镜像摘要：$DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"

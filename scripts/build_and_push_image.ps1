@@ -12,7 +12,7 @@ param(
 
     [string]$Platform = "linux/amd64",
 
-    [string]$BaseRegistry = "mcr.microsoft.com",
+    [string]$BaseRegistry = "docker.io/library",
 
     [string]$PipIndexUrl = "https://pypi.org/simple"
 )

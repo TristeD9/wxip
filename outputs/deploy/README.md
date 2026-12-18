@@ -2,8 +2,7 @@
 
 给别人（或换一台新机器）部署用的完整说明。**不需要源码，不需要装 Python/Node/Playwright**，只需要 Docker。
 
-> **部署前必须改两处**：`IMAGE`（镜像地址，本文统一写成 `YOUR_DOCKERHUB/wxip:latest`，
-> 换成自己的 Docker Hub 地址）和 `APP_SECRET_KEY`（面板会话密钥，随机生成）。
+> 文件模板里的 `YOUR_DOCKERHUB` 要换成 `tristed9` 或自己的仓库用户名。首次部署请随机生成 `APP_SECRET_KEY`，升级时保持不变。离线部署见 4.3。
 
 ---
 
@@ -23,16 +22,16 @@
 | --- | --- |
 | 系统 | Linux x86_64（Windows/macOS 装 Docker Desktop 也可以） |
 | Docker | 20.10 以上，且带 **Docker Compose v2**（`docker compose version` 有输出） |
-| 磁盘 | 2 GB 可用足够（镜像解压后约 1.25 GB） |
+| 磁盘 | 建议至少预留 3 GB，供下载、解压和升级使用 |
 | 内存 | 至少 1.5 GB 可用（容器内要跑 Chromium） |
 
-### 2.2 网络（三条硬性要求，缺一不可）
+### 2.2 网络
 
 | 要能访问 | 为什么 | 自检命令 |
 | --- | --- | --- |
 | iKuai 的 Web 管理地址（内网 IP，如 `http://192.168.1.1`） | 读取 WAN 公网 IP | `curl -s -o /dev/null -w '%{http_code}\n' http://192.168.1.1/` |
 | `work.weixin.qq.com` | 扫码登录企业微信后台、写入可信 IP | `curl -s -o /dev/null -w '%{http_code}\n' https://work.weixin.qq.com/` |
-| Docker Hub（或配置镜像加速） | 拉取镜像 | `docker pull hello-world` |
+| Docker Hub（离线安装可跳过） | 拉取镜像 | `docker pull tristed9/wxip:latest` |
 
 > 部署机器必须和 iKuai 在同一网络（或已通过 VPN/隧道打通）。放在云服务器上、又连不到那台 iKuai，是读不到公网 IP 的。
 
@@ -81,7 +80,7 @@ name: wecom-trusted-ip
 
 services:
   trusted-ip:
-    image: "${IMAGE:-YOUR_DOCKERHUB/wxip:latest}"
+    image: "${IMAGE:-tristed9/wxip:latest}"
     container_name: wecom-trusted-ip
     restart: unless-stopped
     ports:
@@ -125,6 +124,7 @@ cp .env.example .env
 sed -i "s/^APP_SECRET_KEY=.*/APP_SECRET_KEY=$(openssl rand -hex 32)/" .env
 mkdir -p /opt/wecom-trusted-ip/data
 sed -i "s#^DATA_DIR=.*#DATA_DIR=/opt/wecom-trusted-ip/data#" .env
+sed -i "s#^IMAGE=.*#IMAGE=tristed9/wxip:latest#" .env
 docker compose up -d
 ```
 
@@ -142,46 +142,32 @@ docker compose up -d
    - 项目名称：`wecom-trusted-ip`
    - 路径：`/volume1/docker/wecom-trusted-ip`
    - 来源：选「创建 compose.yaml」
-3. 把 `compose.panel.yaml` 的内容整段粘进去，改两处：
+3. 把 `compose.panel.yaml` 的内容整段粘进去，改三处：
+   - `image` → `tristed9/wxip:latest`（离线安装使用 4.3 的版本标签）
    - `APP_SECRET_KEY` → 换成随机字符串
    - `volumes` → `/volume1/docker/wecom-trusted-ip/data:/data`（按你的实际路径）
 4. 下一步 → 完成，等待容器运行
 5. 浏览器访问 `http://<群晖IP>:8000`
 
-> 群晖如果拉不动 Docker Hub：Container Manager → 注册表 → 设置 → 新增镜像源 `https://docker.m.daocloud.io`，或者用 SSH 登录后 `sudo docker pull` 再建项目。
-> 想用命令行：控制面板开启 SSH，`sudo -i` 后 `cd /volume1/docker/wecom-trusted-ip && docker compose up -d`。
+### 4.3 离线安装或升级
 
-### 4.3 拉不动 Docker Hub 时
-
-**A. 配镜像加速（推荐）**
+登录 GitHub，在 [镜像发布工作流](https://github.com/TristeD9/wxip/actions/workflows/docker-publish.yml) 的成功运行摘要下载 `.tar.gz`，保留期 14 天。`.dockerbuild` 不是镜像。把文件放到目标机器的 Compose 目录，不需要解压。
+以下以群晖为例，`abcdef0` 换成文件名里的短提交号。
 
 ```bash
-cat > /etc/docker/daemon.json <<'EOF'
-{ "registry-mirrors": ["https://docker.m.daocloud.io"] }
-EOF
-systemctl daemon-reload && systemctl restart docker
-docker compose pull
+cd /volume1/docker/wecom-trusted-ip
+sha256sum wxip-sha-abcdef0-linux-amd64.tar.gz
 ```
 
-**B. 走镜像站再打回原标签**
+先比对运行摘要中的**文件 SHA-256**，不一致请重新下载。将 `.env` 中的 `IMAGE` 或面板中的 `image:` 设为 `tristed9/wxip:sha-abcdef0`，保留原数据目录和密钥。离线包只带固定标签，不包含 `latest`。
 
 ```bash
-docker pull docker.m.daocloud.io/YOUR_DOCKERHUB/wxip:latest
-docker tag  docker.m.daocloud.io/YOUR_DOCKERHUB/wxip:latest YOUR_DOCKERHUB/wxip:latest
-docker compose up -d
+sudo docker load -i wxip-sha-abcdef0-linux-amd64.tar.gz
+sudo docker compose up -d --pull never
+sudo docker compose ps
 ```
 
-**C. 内网离线导入**
-
-```bash
-# 有网的机器
-docker pull YOUR_DOCKERHUB/wxip:latest
-docker save YOUR_DOCKERHUB/wxip:latest | gzip > wxip-image.tar.gz   # 约 0.4 GB
-
-# 拷到目标机器后
-gunzip -c wxip-image.tar.gz | docker load
-docker compose up -d
-```
+面板支持时可在 `image:` 同级添加 `pull_policy: never`。离线升级时重复这套步骤，不要执行 `docker compose pull`。运行时仍需访问企业微信和 iKuai。
 
 ### 4.4 配置项说明
 
@@ -193,6 +179,7 @@ docker compose up -d
 | `APP_SYNC_INTERVAL_SECONDS` | | `300` | 自动检查间隔（秒） |
 | `APP_AUTO_SYNC_ENABLED` | | `true` | 是否启用自动同步 |
 | `TZ` | | `Asia/Shanghai` | 日志时区 |
+| `APP_BROWSER_HEADLESS` | 保持默认 | `true` | 镜像仅包含无头浏览器 |
 | `APP_BROWSER_CHANNEL` | ❌ 不要改 | 空 | 必须留空，容器里用的是镜像自带的 Chromium |
 
 ### 4.5 关于 healthcheck 与日志轮转
@@ -307,7 +294,7 @@ tar -czf wxip-data-$(date +%F).tar.gz -C /opt/wecom-trusted-ip data
 | --- | --- |
 | 校验报 `expected a map or struct, got "string"` | 复制过程中 YAML 缩进丢失。用 `compose.yaml` 原文件传输，或在目标机上按 4.1 的 heredoc 重新生成，然后用 `docker compose config` 校验 |
 | `docker compose up` 报 `required variable APP_SECRET_KEY is missing` | 没有 `.env` 或里面没填 `APP_SECRET_KEY`，按 4.1 重新生成 |
-| 拉镜像卡住/超时 | 国内网络问题，按 4.3 配镜像加速或离线导入 |
+| 拉镜像卡住/超时 | 检查网络和仓库访问权限，或按 4.3 离线导入 |
 | 8000 端口起不来 | 端口被占用，改 `.env` 的 `PANEL_BIND` 或 compose 里的端口映射 |
 | 面板提示「企业微信管理后台尚未登录」 | 需要重新扫码。登录态保存在 `DATA_DIR/wecom_state.json`、重启后会复用，但在企业微信官网/手机端重新登录会把容器里的会话挤下线 |
 | 自动发现应用失败 | 看 `DATA_DIR/wecom_discover_debug.json`，里面有页面信息和抓到的响应摘要；把它发给维护者适配 |
@@ -325,11 +312,9 @@ tar -czf wxip-data-$(date +%F).tar.gz -C /opt/wecom-trusted-ip data
 
 | 项目 | 值 |
 | --- | --- |
-| 镜像地址 | 你自己构建并推送的地址，例如 `docker.io/YOUR_DOCKERHUB/wxip:latest` |
-| Digest | `sha256:69715235ecd565b9f3c95141daa81481573b9a79e1cd304d144646cb3a540674` |
-| 压缩体积 | 约 1028 MB |
-| 体积 | `python:3.12-slim` + 仅 Chromium，解压约 1.25 GB（旧版 3.73 GB），下载约为旧版的三分之一 |
-| 基础镜像 | `mcr.microsoft.com/playwright/python:v1.63.0-noble`（自带 Chromium 153） |
+| 镜像地址 | `tristed9/wxip:latest` 或 `tristed9/wxip:sha-<短提交号>` |
+| 镜像摘要、离线包大小和文件 SHA-256 | 见对应 GitHub Actions 运行摘要 |
+| 基础镜像 | `python:3.12-slim`，仅安装 Chromium Headless Shell 及运行依赖 |
 | 架构 | linux/amd64 |
 
 ---

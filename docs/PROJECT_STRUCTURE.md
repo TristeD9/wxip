@@ -90,7 +90,6 @@ python -m venv .venv
 
 ## 交付给别人时只需要
 
-`outputs/deploy/` 四个文件（`compose.yaml`、`compose.panel.yaml`、`.env.example`、`README.md`、`trusted-ip-template.json`）——对方不需要源码，也不需要 Python/Node/Playwright，只要装好 Docker。
+`outputs/deploy/` 提供 `compose.yaml`、`compose.panel.yaml`、`.env.example`、`README.md`、`trusted-ip-template.json`。对方只需 Docker 和 Compose，不需要源码或开发环境。
 
-镜像地址写成占位符 `YOUR_DOCKERHUB/wxip:latest`，请替换成你自己构建并推送的镜像；
-`compose.yaml` 里通过 `IMAGE` 变量引用，也可以只在 `.env` 里改这一处。
+在线安装使用 `tristed9/wxip:latest`，离线安装另附 Actions 发布的 `.tar.gz` 并使用相应的固定标签。通用模板通过 `.env` 的 `IMAGE` 配置镜像，面板模板直接修改 `image:`。

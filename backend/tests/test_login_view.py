@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 from pydantic import ValidationError
 
@@ -52,14 +53,15 @@ async def test_login_expiry_and_stale_actions(tmp_path):
 
 async def test_browser_login_with_verification_if_chromium_installed(tmp_path, monkeypatch):
     """拦截全部网络请求，用本地模拟的跨域扫码、短信验证和后台页驱动真实 Chromium。"""
-    from pathlib import Path
-
     session = session_for(tmp_path)
     async with async_playwright() as playwright:
-        if not Path(playwright.chromium.executable_path).exists():
-            pytest.skip("本机未安装 Playwright Chromium")
         session._playwright = playwright
-        session._browser = await playwright.chromium.launch()
+        try:
+            session._browser = await playwright.chromium.launch(headless=True)
+        except PlaywrightError as error:
+            if "Executable doesn't exist" in str(error):
+                pytest.skip("本机未安装 Chromium Headless Shell")
+            raise
         ensure = session._ensure_browser
 
         async def route(request_route):
